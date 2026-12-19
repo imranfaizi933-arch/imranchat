@@ -15,7 +15,7 @@
         .header { background: #202c33; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #2a3942; }
         .user-info { display: flex; align-items: center; gap: 10px; }
         .avatar { width: 40px; height: 40px; border-radius: 50%; background: #00a884; display: flex; align-items: center; justify-content: center; font-weight: bold; color: #111b21; font-size: 18px; }
-        .status { font-size: 12px; color: #25d366; }
+        .status { font-size: 12px; color: #f5c518; }
         .logout-btn { background: none; border: 1px solid #2a3942; color: #8696a0; padding: 5px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; }
         .msgs { flex: 1; padding: 15px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
         .msg { max-width: 78%; padding: 10px 14px; border-radius: 12px; font-size: 14.5px; line-height: 1.5; word-wrap: break-word; }
@@ -40,7 +40,7 @@
             <div class="avatar" id="friendAvatar">؟</div>
             <div>
                 <div id="friendTitle" style="font-weight:bold; font-size:15px;">دوست</div>
-                <div class="status" id="connStatus">● آماده گفتگو</div>
+                <div class="status" id="connStatus">● در حال اتصال...</div>
             </div>
         </div>
         <button class="logout-btn" onclick="resetUser()">خروج</button>
@@ -56,6 +56,7 @@
     let myName = localStorage.getItem('c_my') || '';
     let friendName = localStorage.getItem('c_fr') || '';
     let room = '';
+    let eventSource = null;
 
     if (myName && friendName) initApp();
 
@@ -65,41 +66,65 @@
         if (!m || !f) return alert("هر دو نام را وارد کنید!");
         localStorage.setItem('c_my', m);
         localStorage.setItem('c_fr', f);
-        myName = m; friendName = f;
+        myName = m;
+        friendName = f;
         initApp();
     }
 
-    function resetUser() { localStorage.clear(); location.reload(); }
+    function resetUser() {
+        if (eventSource) eventSource.close();
+        localStorage.clear();
+        location.reload();
+    }
+
+    function sanitizeTopic(str) {
+        return str.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    }
 
     function initApp() {
         document.getElementById('loginScreen').style.display = 'none';
         document.getElementById('friendTitle').innerText = friendName;
-        document.getElementById('friendAvatar').innerText = friendName[0];
+        document.getElementById('friendAvatar').innerText = friendName[0] || '؟';
 
-        const pair = [myName.toLowerCase(), friendName.toLowerCase()].sort().join('_');
+        const p1 = sanitizeTopic(myName) || 'user1';
+        const p2 = sanitizeTopic(friendName) || 'user2';
+        const pair = [p1, p2].sort().join('_');
         room = 'kabul_chat_2026_' + pair;
 
-        const saved = JSON.parse(localStorage.getItem(room) || '[]');
-        saved.forEach(m => renderMsg(m.text, m.sender === myName ? 'me' : 'friend', m.time, false));
+        const statusEl = document.getElementById('connStatus');
+        statusEl.innerText = '● در حال اتصال...';
+        statusEl.style.color = '#f5c518';
 
-        // دریافت زنده پیام‌ها از طریق پورت استاندارد 443 (بدون نیاز به کتابخانه خارجی)
-        const eventSource = new EventSource(`https://ntfy.sh{room}/sse`);
-        
+        document.getElementById('msgs').innerHTML = '';
+        const saved = JSON.parse(localStorage.getItem(room) || '[]');
+        saved.forEach(m => renderMsg(m.text, m.sender === 'me' ? 'me' : 'friend', m.time, false));
+
+        if (eventSource) eventSource.close();
+
+        // اصلاح آدرس: اضافه شدن / و $ قبل از {room}
+        const streamUrl = `https://ntfy.sh/${room}/sse`;
+        eventSource = new EventSource(streamUrl);
+
         eventSource.onopen = () => {
-            document.getElementById('connStatus').innerText = '● آنلاین و متصل';
-            document.getElementById('connStatus').style.color = '#25d366';
+            statusEl.innerText = '● آنلاین و متصل';
+            statusEl.style.color = '#25d366';
         };
 
         eventSource.onmessage = (e) => {
-            const packet = JSON.parse(e.data);
-            if (packet.event === 'message' && packet.message) {
-                try {
+            try {
+                const packet = JSON.parse(e.data);
+                if (packet.event === 'message' && packet.message) {
                     const data = JSON.parse(packet.message);
-                    if (data.sender.toLowerCase() !== myName.toLowerCase()) {
-                        renderMsg(data.text, 'friend', data.time, true);
+                    if (data.sender && data.sender.toLowerCase() !== myName.toLowerCase()) {
+                        renderMsg(data.text, 'friend', data.time || '--:--', true);
                     }
-                } catch(err) {}
-            }
+                }
+            } catch (err) {}
+        };
+
+        eventSource.onerror = () => {
+            statusEl.innerText = '● خطا در اتصال (بررسی نت/فیلترشکن)';
+            statusEl.style.color = '#ff6b6b';
         };
     }
 
@@ -110,29 +135,42 @@
 
         const now = new Date();
         const time = now.getHours().toString().padStart(2, '0') + ':' + now.getMinutes().toString().padStart(2, '0');
-        const payload = JSON.stringify({ sender: myName, text: text, time: time });
+        const payload = JSON.stringify({ sender: myName, text, time });
 
         inp.value = '';
         renderMsg(text, 'me', time, true);
 
-        // ارسال مستقیم روی پورت 443
-        await fetch(`https://ntfy.sh{room}`, {
-            method: 'POST',
-            body: payload
-        });
+        try {
+            const res = await fetch(`https://ntfy.sh/${room}`, {
+                method: 'POST',
+                body: payload
+            });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+        } catch (err) {
+            document.getElementById('connStatus').innerText = '● ارسال ناموفق';
+            document.getElementById('connStatus').style.color = '#ff6b6b';
+        }
+    }
+
+    function escapeHtml(str) {
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
     }
 
     function renderMsg(text, type, time, save) {
         const box = document.getElementById('msgs');
         const div = document.createElement('div');
         div.className = 'msg ' + type;
-        div.innerHTML = `<div>${text}</div><div class="time">${time} ${type === 'me' ? '✓✓' : ''}</div>`;
+        div.innerHTML = `<div>${escapeHtml(text)}</div><div class="time">${escapeHtml(time)} ${type === 'me' ? '✓✓' : ''}</div>`;
         box.appendChild(div);
         box.scrollTop = box.scrollHeight;
 
         if (save) {
             const saved = JSON.parse(localStorage.getItem(room) || '[]');
-            saved.push({ sender: type === 'me' ? myName : friendName, text, time });
+            saved.push({ sender: type, text, time });
             localStorage.setItem(room, JSON.stringify(saved));
         }
     }
