@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="theme-color" content="#00a884">
+    <title>پیام‌رسان اختصاصی</title>
+    <script src="https://unpkg.com"></script>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: Tahoma, Arial, sans-serif; }
+        body { background: #0b141a; color: #e9edef; height: 100vh; display: flex; justify-content: center; overflow: hidden; }
+        .app { width: 100%; max-width: 500px; height: 100vh; background: #111b21; display: flex; flex-direction: column; position: relative; }
+        .login-screen { position: absolute; inset: 0; background: #111b21; z-index: 10; display: flex; flex-direction: column; justify-content: center; padding: 25px; gap: 15px; }
+        .login-screen h2 { color: #00a884; text-align: center; margin-bottom: 10px; }
+        .login-screen input { padding: 14px; border-radius: 10px; border: 1px solid #2a3942; background: #202c33; color: white; font-size: 15px; outline: none; text-align: center; }
+        .login-screen button { padding: 14px; border-radius: 10px; border: none; background: #00a884; color: #111b21; font-weight: bold; font-size: 16px; cursor: pointer; }
+        .header { background: #202c33; padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #2a3942; }
+        .user-info { display: flex; align-items: center; gap: 10px; }
+        .avatar { width: 40px; height: 40px; border-radius: 50%; background: #00a884; display: flex; align-items: center; justify-content: center; font-weight: bold; color: #111b21; font-size: 18px; }
+        .status { font-size: 12px; color: #25d366; }
+        .logout-btn { background: none; border: 1px solid #2a3942; color: #8696a0; padding: 5px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; }
+        .msgs { flex: 1; padding: 15px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; background-image: radial-gradient(#2a3942 1px, transparent 1px); background-size: 20px 20px; }
+        .msg { max-width: 78%; padding: 10px 14px; border-radius: 12px; font-size: 14.5px; line-height: 1.5; word-wrap: break-word; }
+        .me { align-self: flex-start; background: #005c4b; border-top-right-radius: 0; }
+        .friend { align-self: flex-end; background: #202c33; border-top-left-radius: 0; }
+        .time { font-size: 10px; color: #8696a0; text-align: left; margin-top: 4px; }
+        .bottom { background: #202c33; padding: 10px; display: flex; gap: 8px; align-items: center; }
+        .bottom input { flex: 1; padding: 12px 16px; border-radius: 24px; border: none; background: #2a3942; color: white; font-size: 15px; outline: none; }
+        .bottom button { background: #00a884; color: white; border: none; width: 45px; height: 45px; border-radius: 50%; font-size: 18px; cursor: pointer; }
+    </style>
+</head>
+<body>
+<div class="app">
+    <div class="login-screen" id="loginScreen">
+        <h2>پیام‌رسان اختصاصی</h2>
+        <input type="text" id="myNameInput" placeholder="نام شما (مثلاً: عمران)">
+        <input type="text" id="friendNameInput" placeholder="نام دوستتان (مثلاً: احمد)">
+        <button onclick="startChat()">ورود به چت</button>
+    </div>
+    <div class="header">
+        <div class="user-info">
+            <div class="avatar" id="friendAvatar">؟</div>
+            <div>
+                <div id="friendTitle" style="font-weight:bold; font-size:15px;">دوست</div>
+                <div class="status" id="connStatus">در حال اتصال...</div>
+            </div>
+        </div>
+        <button class="logout-btn" onclick="resetUser()">تغییر نام</button>
+    </div>
+    <div class="msgs" id="msgs"></div>
+    <div class="bottom">
+        <input type="text" id="msgInput" placeholder="پیام خود را بنویسید..." onkeypress="if(event.key==='Enter') sendMsg()">
+        <button onclick="sendMsg()">➤</button>
+    </div>
+</div>
+<script>
+    let myName = localStorage.getItem('chat_myName') || '';
+    let friendName = localStorage.getItem('chat_friendName') || '';
+    let client = null;
+    let roomTopic = '';
+
+    if (myName && friendName) { initApp(); }
+
+    function startChat() {
+        const m = document.getElementById('myNameInput').value.trim();
+        const f = document.getElementById('friendNameInput').value.trim();
+        if (!m || !f) return alert("هر دو نام را وارد کنید!");
+        localStorage.setItem('chat_myName', m);
+        localStorage.setItem('chat_friendName', f);
+        myName = m; friendName = f;
+        initApp();
+    }
+
+    function resetUser() { localStorage.clear(); location.reload(); }
+
+    function initApp() {
+        document.getElementById('loginScreen').style.display = 'none';
+        document.getElementById('friendTitle').innerText = friendName;
+        document.getElementById('friendAvatar').innerText = friendName[0];
+
+        const pair = [myName.toLowerCase(), friendName.toLowerCase()].sort().join('_');
+        roomTopic = 'afg_private_room_' + pair;
+
+        const saved = JSON.parse(localStorage.getItem(roomTopic) || '[]');
+        saved.forEach(m => renderMsg(m.text, m.sender === myName ? 'me' : 'friend', m.time, false));
+
+        client = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+        client.on('connect', () => {
+            document.getElementById('connStatus').innerText = '● آنلاین و آماده گفتگو';
+            client.subscribe(roomTopic);
+        });
+
+        client.on('message', (topic, message) => {
+            const data = JSON.parse(message.toString());
+            if (data.sender !== myName) { renderMsg(data.text, 'friend', data.time, true); }
+        });
+    }
+
+    function sendMsg() {
+        const inp = document.getElementById('msgInput');
+        const text = inp.value.trim();
+        if (!text || !client) return;
+
+        const now = new Date();
+        const time = now.getHours().toString().padStart(2, '0') + ':' + now.getMinutes().toString().padStart(2, '0');
+        client.publish(roomTopic, JSON.stringify({ sender: myName, text: text, time: time }));
+        renderMsg(text, 'me', time, true);
+        inp.value = '';
+    }
+
+    function renderMsg(text, type, time, save) {
+        const box = document.getElementById('msgs');
+        const div = document.createElement('div');
+        div.className = 'msg ' + type;
+        div.innerHTML = `<div>${text}</div><div class="time">${time} ${type === 'me' ? '✓✓' : ''}</div>`;
+        box.appendChild(div);
+        box.scrollTop = box.scrollHeight;
+
+        if (save) {
+            const saved = JSON.parse(localStorage.getItem(roomTopic) || '[]');
+            saved.push({ sender: type === 'me' ? myName : friendName, text, time });
+            localStorage.setItem(roomTopic, JSON.stringify(saved));
+        }
+    }
+</script>
+</body>
+</html>
